@@ -1,0 +1,8 @@
+*.pyc
+*.log
+*.md
+*.bak
+.env
+
+# do not ignore readme files
+!README.md
