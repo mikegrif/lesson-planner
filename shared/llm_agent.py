@@ -1,42 +1,70 @@
-"""LLM Agent initialization and configuration module.
+"""LLM model initialization and agent creation helpers."""
 
-This module provides utilities for initializing and managing language model
-instances from multiple providers (OpenAI, Anthropic, Google Gemini) with
-consistent timeout and retry configurations.
-"""
-
-import re
-
-from langchain_openai import ChatOpenAI
-from langchain_anthropic import ChatAnthropic
-from langchain_community.agent_toolkits.load_tools import load_tools
-from langchain_google_genai import ChatGoogleGenerativeAI
-from pydantic import BaseModel
-from langchain.agents import create_agent
-from langchain.messages import SystemMessage
-from langchain.agents.structured_output import ProviderStrategy
-from langchain_anthropic import ChatAnthropic
-from langchain_core.tools import BaseTool
-from typing import List, Optional
-from enum import Enum
-
-import os
 import logging
+import os
+import re
+from enum import Enum
+from typing import List, Optional
+
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ProviderStrategy
+from langchain.messages import SystemMessage
+from langchain_community.agent_toolkits.load_tools import load_tools
+from langchain_anthropic import ChatAnthropic
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
+from langchain_core.tools import BaseTool
+from pydantic import BaseModel
 
 
 # Load API keys from environment variables
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 
 logger = logging.getLogger(__name__)
+
+
+def _load_model_names() -> dict[str, str]:
+    """Load provider/model mappings from the project property files."""
+    models: dict[str, str] = {}
+    property_paths = [
+        os.path.join(os.path.dirname(__file__), "model.properties"),
+        os.path.join(os.path.dirname(__file__), "models.properties"),
+    ]
+
+    for properties_file in property_paths:
+        if not os.path.exists(properties_file):
+            continue
+
+        try:
+            with open(properties_file, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "=" in line:
+                        key, value = line.split("=", 1)
+                        models[key.strip()] = value.strip()
+            logger.info("Loaded %s model entries from %s", len(models), properties_file)
+            return models
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            logger.error("Error loading model properties from %s: %s", properties_file, exc)
+
+    logger.warning("No model.properties file found in %s; using built-in defaults.", os.path.dirname(__file__))
+    return {}
+
+
+MODEL_NAMES: dict[str, str] = _load_model_names()
 
 
 # Configuration constants for LLM initialization
 MAX_RESULTS = 10
 MAX_RETRIES = 3
 TIMEOUT = 180
-DEFAULT_MODEL = "gpt-5-mini"
+OPENROUTER_TIMEOUT = 120
+DEFAULT_MODEL = MODEL_NAMES.get("openai", "gpt-5-mini")
 
 
 class MODEL(str, Enum):
@@ -51,6 +79,73 @@ class MODEL(str, Enum):
     GEMINI = "gemini"
     ANTHROPIC = "claude"
     OPENAI = "gpt"
+    GEMMA = "gemma"
+    QWEN = "qwen"
+    NVIDIA = "nemotron"
+    META = "llama"
+    DEEPSEEK = "deepseek"
+    MISTRAL = "mistral"
+
+
+def get_model_type(model_name: str) -> MODEL | None:
+    """Identify provider family from a model identifier."""
+    lowered = (model_name or "").lower()
+    for model in MODEL:
+        if model.value in lowered:
+            return model
+    return None
+
+
+def _provider_key_from_model_name(model_name: str) -> Optional[str]:
+    """Infer model.properties provider key from model identifier."""
+    provider = get_model_type(model_name)
+    provider_key_map = {
+        MODEL.GEMINI: "gemini",
+        MODEL.ANTHROPIC: "anthropic",
+        MODEL.OPENAI: "openai",
+        MODEL.GEMMA: "google",
+        MODEL.QWEN: "qwen",
+        MODEL.NVIDIA: "nvidia",
+        MODEL.META: "meta-llama",
+        MODEL.DEEPSEEK: "deepseek",
+        MODEL.MISTRAL: "mistralai",
+    }
+    return provider_key_map.get(provider)
+
+
+def resolve_model_name(model_name: str, agent_key: Optional[str] = None) -> str:
+    """Resolve model with optional per-agent override from model.properties."""
+    if not model_name:
+        return model_name
+
+    provider_key = _provider_key_from_model_name(model_name)
+    candidate_keys: list[str] = []
+
+    if agent_key and provider_key:
+        candidate_keys.extend(
+            [f"{provider_key}.{agent_key}", f"{provider_key}:{agent_key}"]
+        )
+
+    if model_name in MODEL_NAMES:
+        candidate_keys.append(model_name)
+
+    seen: set[str] = set()
+    for key in candidate_keys:
+        if key in seen:
+            continue
+        seen.add(key)
+        resolved = MODEL_NAMES.get(key, "").strip()
+        if resolved:
+            logger.info(
+                "Resolved model override: requested='%s', agent='%s', key='%s', model='%s'",
+                model_name,
+                agent_key,
+                key,
+                resolved,
+            )
+            return resolved
+
+    return model_name
 
 
 def init_model(provider_name: str, tool_list: Optional[List[BaseTool]] = None):
@@ -99,10 +194,43 @@ def init_model(provider_name: str, tool_list: Optional[List[BaseTool]] = None):
             max_retries=MAX_RETRIES,
             temperature=0.1,
         )
+    elif model_type in (
+        MODEL.GEMMA,
+        MODEL.QWEN,
+        MODEL.NVIDIA,
+        MODEL.META,
+        MODEL.DEEPSEEK,
+        MODEL.MISTRAL,
+    ):
+        if not OPENROUTER_API_KEY:
+            raise ValueError(
+                "OPENROUTER_API_KEY is required for models served via OpenRouter."
+            )
+
+        openrouter_prefix_map = {
+            MODEL.GEMMA: "google",
+            MODEL.QWEN: "qwen",
+            MODEL.NVIDIA: "nvidia",
+            MODEL.META: "meta-llama",
+            MODEL.DEEPSEEK: "deepseek",
+            MODEL.MISTRAL: "mistralai",
+        }
+        provider_prefix = openrouter_prefix_map[model_type]
+        llm = ChatOpenAI(
+            model=f"{provider_prefix}/{provider_name}",
+            api_key=OPENROUTER_API_KEY,
+            base_url="https://openrouter.ai/api/v1",
+            timeout=OPENROUTER_TIMEOUT,
+            max_retries=MAX_RETRIES,
+            temperature=0.1,
+        )
+
     else:
         # Fallback to default OpenAI model if type cannot be determined
         logger.warning(
-            f"Could not determine model type from name '{provider_name}'. Defaulting to OpenAI."
+            "Could not determine model type from name '%s'. Defaulting to OpenAI model '%s'.",
+            provider_name,
+            DEFAULT_MODEL,
         )
         llm = ChatOpenAI(
             model=DEFAULT_MODEL,
@@ -110,29 +238,13 @@ def init_model(provider_name: str, tool_list: Optional[List[BaseTool]] = None):
             max_retries=MAX_RETRIES,
             temperature=0.1,
         )
-
-    tools = tools + tool_list if tool_list else tools
-    return llm, tools
-
-
-def get_model_type(provider_name: str) -> MODEL | None:
-    """Determine the provider model type from a model name string.
-
-    Identifies which provider a model belongs to by checking if the model name
-    contains one of the provider identifiers (gemini, claude, gpt).
-
-    Args:
-        llm_name: Name of the model to classify (e.g. gpt-5-mini).
-
-    Returns:
-        MODEL enum value indicating the provider (GEMINI, ANTHROPIC, OPENAI, or UNKNOWN).
-    """
-    result = MODEL.OPENAI  # Default to OPENAI if no match found
-    for model in MODEL:
-        if model.value in provider_name:
-            result = model
-            break
-    return result
+    if tool_list is None:
+        final_tools = tools
+    elif len(tool_list) == 0:
+        final_tools = []
+    else:
+        final_tools = tools + tool_list
+    return llm, final_tools
 
 
 def create_llm_agent(

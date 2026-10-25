@@ -16,7 +16,6 @@ import asyncio
 import logging
 import os
 import config.data_model as dm
-from datetime import date
 from shared.util import load_files_to_attrs, timestamp
 from shared.pipeline_base import BasePipeline
 from shared.runnables import AgentChainBuilder
@@ -32,9 +31,6 @@ if not os.getenv("GOOGLE_APPLICATION_CREDENTIALS"):
     logger.warning("GOOGLE_APPLICATION_CREDENTIALS not set in environment")
 if not os.getenv("GOOGLE_CLOUD_PROJECT"):
     logger.warning("GOOGLE_CLOUD_PROJECT not set in environment")
-
-curr_date = date.today().strftime("%Y%m%d")
-
 
 class LessonPipeline(BasePipeline):
     """End-to-end lesson planning pipeline for a Bible passage.
@@ -57,8 +53,9 @@ class LessonPipeline(BasePipeline):
         llm: str,
         passage: str,
         audience: str,
-        duration: int = 60,
+        duration: int = 45,
         use_cache: bool = False,
+        focus: str = "",
     ):
         """Initialise the pipeline and build all LCEL agent chains.
 
@@ -73,21 +70,24 @@ class LessonPipeline(BasePipeline):
         super().__init__(use_cache=use_cache, results_count=5)
         self.llm = llm
         self.passage = passage
+        self.focus = (focus or "").strip()
+        self.focus_instruction = (
+            f"Focus emphasis: {self.focus}. Keep this emphasis explicit in the lesson plan, discussion prompts, and practical applications while staying grounded in the provided passage and notes."
+            if self.focus
+            else "No additional focus emphasis provided. Keep balanced coverage of the passage and audience needs."
+        )
         self.audience = audience
-        self.duration = duration
+        self.duration = min(int(duration), 45)
         self.research_notes = None
         self.adapted_notes = None
         self.lesson_plan = None
         self.summary_notes = None
-        self.eval_results = [""] * 2
 
         # define prompts
-        self.research_prompt = ChatPromptTemplate([("human", cin.research_task)])
-        self.edit_prompt = ChatPromptTemplate([("human", cin.edit_task)])
-        self.plan_prompt = ChatPromptTemplate([("human", cin.plan_task)])
-        self.evaluate_prompt = ChatPromptTemplate([("human", cin.evaluate_task)])
-        self.write_prompt = ChatPromptTemplate([("human", cin.edit_task)])
-        self.summarize_prompt = ChatPromptTemplate([("human", cin.summarize_task)])
+        self.research_prompt = ChatPromptTemplate.from_template(cin.research_task)
+        self.edit_prompt = ChatPromptTemplate.from_template(cin.edit_task)
+        self.plan_prompt = ChatPromptTemplate.from_template(cin.plan_task)
+        self.summarize_prompt = ChatPromptTemplate.from_template(cin.summarize_task)
 
         # Create agents
         af = AgentFactory()
@@ -99,7 +99,6 @@ class LessonPipeline(BasePipeline):
         # set directories
         self.plan_dir = "knowledge/plan"
         self.summary_dir = "knowledge/summary"
-        self.evaluation_dir = "knowledge/evaluation"
 
         # resolve model label and output directory using base-class helper
         self.model = self.resolve_model_name(llm)
@@ -197,6 +196,7 @@ class LessonPipeline(BasePipeline):
             completion_text="Complete research notes.",
             chain_input={
                 "passage": self.passage,
+                "focus_instruction": self.focus_instruction,
                 "_result_attr": "research_notes",
                 "_pipeline": self,
                 "model": self.model,
@@ -233,6 +233,7 @@ class LessonPipeline(BasePipeline):
             chain_input={
                 "audience": self.audience,
                 "research_notes": self.research_notes,
+                "focus_instruction": self.focus_instruction,
                 "_result_attr": "adapted_notes",
                 "_pipeline": self,
                 "model": self.model,
@@ -270,6 +271,7 @@ class LessonPipeline(BasePipeline):
                 "duration": self.duration,
                 "adapted_notes": self.adapted_notes,
                 "audience": self.audience,
+                "focus_instruction": self.focus_instruction,
                 "_result_attr": "lesson_plan",
                 "_pipeline": self,
                 "model": self.model,
@@ -304,7 +306,8 @@ class LessonPipeline(BasePipeline):
             chain_input={
                 "lesson_plan": self.lesson_plan,
                 "adapted_notes": self.adapted_notes,
-                "audience": "mature Christians",
+                "audience": self.audience,
+                "focus_instruction": self.focus_instruction,
                 "_result_attr": "summary_notes",
                 "_pipeline": self,
                 "model": self.model,

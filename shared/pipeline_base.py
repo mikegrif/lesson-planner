@@ -58,8 +58,8 @@ class BasePipeline:
     def resolve_model_name(llm: str) -> str:
         """Return a short provider label for a given model string.
 
-        Maps the full LLM identifier (e.g. ``'claude-haiku-4-5'``) to one of
-        ``'gemini'``, ``'anthropic'``, or ``'openai'``.
+        Maps the full LLM identifier to the provider bucket name used for
+        output directories.
 
         Args:
             llm: Full model identifier string passed to ``create_llm_agent``.
@@ -68,11 +68,18 @@ class BasePipeline:
             Short provider name used as a filename suffix and chain input key.
         """
         model_type = get_model_type(llm)
-        if model_type == MODEL.GEMINI:
-            return "gemini"
-        elif model_type == MODEL.ANTHROPIC:
-            return "anthropic"
-        return "openai"
+        provider_map = {
+            MODEL.GEMINI: "gemini",
+            MODEL.ANTHROPIC: "anthropic",
+            MODEL.OPENAI: "openai",
+            MODEL.GEMMA: "google",
+            MODEL.QWEN: "qwen",
+            MODEL.NVIDIA: "nvidia",
+            MODEL.META: "meta-llama",
+            MODEL.DEEPSEEK: "deepseek",
+            MODEL.MISTRAL: "mistralai",
+        }
+        return provider_map.get(model_type, "openai")
 
     # ------------------------------------------------------------------
     # Agent runner

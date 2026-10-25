@@ -3,7 +3,9 @@ import logging
 import shared.logger as log
 import shared.util as tu
 from typing import Dict
+import uuid
 from pipeline import LessonPipeline
+from shared.llm_agent import MODEL_NAMES
 
 # -- initialize logger --
 logger = logging.getLogger(__name__)
@@ -13,6 +15,7 @@ timestamp = tu.timestamp
 
 # Global dictionary to store pipeline instances
 _pipeline_cache: Dict[str, LessonPipeline] = {}
+_workflow_stop_flags: Dict[str, bool] = {}
 
 # ============================================================================
 # HELPER FUNCTIONS
@@ -20,23 +23,46 @@ _pipeline_cache: Dict[str, LessonPipeline] = {}
 
 
 MODEL_LLM_MAP = {
-    "anthropic": "claude-haiku-4-5-20251001",
-    "gemini": "gemini-3.1-pro-preview",
-    "openai": "gpt-5-mini",
+    key: value
+    for key, value in MODEL_NAMES.items()
+    if "." not in key and ":" not in key and value.strip()
 }
+MODEL_LLM_MAP.setdefault("anthropic", "claude-haiku-4-5-20251001")
+MODEL_LLM_MAP.setdefault("gemini", "gemini-3.1-pro-preview")
+MODEL_LLM_MAP.setdefault("openai", "gpt-5-mini")
+MODEL_CHOICES = list(MODEL_LLM_MAP.keys())
 
 
-def getAgentPipeline(model: str, passage: str, audience: str, use_cache: bool):
+def getAgentPipeline(
+    model: str,
+    passage: str,
+    audience: str,
+    focus: str = "",
+    use_cache: bool = False,
+):
     """Create a pipeline for the specified model and cache it."""
     logger.info("Getting agent pipeline for model: %s", model)
-    llm = MODEL_LLM_MAP.get(model, MODEL_LLM_MAP["openai"])
-    pipeline = LessonPipeline(llm, passage, audience, use_cache=use_cache)
+    if model not in MODEL_LLM_MAP:
+        logger.warning("Unsupported model key '%s'; defaulting to openai.", model)
+        model = "openai"
+    selected_model = MODEL_LLM_MAP.get(model, MODEL_LLM_MAP.get("openai", "gpt-5-mini"))
+    pipeline = LessonPipeline(
+        selected_model,
+        passage,
+        audience,
+        use_cache=use_cache,
+        focus=focus,
+    )
     _pipeline_cache[model] = pipeline
     return pipeline
 
 
 def get_cached_pipeline(
-    model: str, passage: str = "", audience: str = "", use_cache: bool = False
+    model: str,
+    passage: str = "",
+    audience: str = "",
+    focus: str = "",
+    use_cache: bool = False,
 ) -> LessonPipeline:
     """Get cached pipeline or create default if not found."""
     if model in _pipeline_cache:
@@ -45,8 +71,13 @@ def get_cached_pipeline(
     logger.warning(f"Pipeline for {model} not in cache, creating default...")
     if model not in MODEL_LLM_MAP:
         model = "openai"
+    selected_model = MODEL_LLM_MAP[model]
     pipeline = LessonPipeline(
-        MODEL_LLM_MAP[model], passage=passage, audience=audience, use_cache=use_cache
+        selected_model,
+        passage=passage,
+        audience=audience,
+        use_cache=use_cache,
+        focus=focus,
     )
     _pipeline_cache[model] = pipeline
     return pipeline
@@ -115,47 +146,227 @@ def clear_all_outputs():
     }
 
 
+def start_workflow_session():
+    """Initialize a workflow session id and clear any stop request."""
+    run_id = str(uuid.uuid4())
+    _workflow_stop_flags[run_id] = False
+    return (
+        gr.Markdown("### 📊 Status\n\n⏳ Initializing workflow..."),
+        run_id,
+        gr.Button(interactive=False),
+        gr.Button(interactive=True),
+    )
+
+
+def stop_workflow_session(run_id: str):
+    """Request cooperative cancellation for the active workflow."""
+    if run_id:
+        _workflow_stop_flags[run_id] = True
+        return (
+            gr.Markdown("### 📊 Status\n\n🛑 Stop requested. Finishing current step..."),
+            gr.Button(interactive=False),
+        )
+    return (
+        gr.Markdown("### 📊 Status\n\n⚠️ No active workflow to stop."),
+        gr.Button(interactive=False),
+    )
+
+
+def is_stop_requested(run_id: str) -> bool:
+    """Check whether stop was requested for this workflow run."""
+    return bool(run_id) and _workflow_stop_flags.get(run_id, False)
+
+
 # ============================================================================
 # WORKFLOW FUNCTIONS
 # ============================================================================
 
 
 async def run_workflow(
-    model: str, passage: str, audience: str, use_cache: bool = False
+    model: str,
+    passage: str,
+    audience: str,
+    focus: str = "",
+    use_cache: bool = False,
+    run_id: str = "",
 ):
     """Run the complete lesson planning workflow with progress updates."""
-    pipeline = getAgentPipeline(model, passage, audience, use_cache)
+    pipeline = getAgentPipeline(model, passage, audience, focus=focus, use_cache=use_cache)
 
     try:
+        if is_stop_requested(run_id):
+            stop_progress = "### ⏹️ Workflow Stopped\n\nStopped before execution started."
+            yield (
+                pipeline.results[0],
+                pipeline.results[1],
+                pipeline.results[2],
+                pipeline.results[3],
+                stop_progress,
+                pipeline.results[-1],
+                "### 📊 Status\n\n🛑 Workflow stopped.",
+                gr.Button(interactive=True),
+                gr.Button(interactive=False),
+            )
+            return
+
         # 1. Researcher Agent
         async for status in pipeline.run_researcher_agent():
+            if is_stop_requested(run_id):
+                pipeline.results[-1] += (
+                    timestamp() + " - 🛑 Workflow stop requested by user.\n"
+                )
+                stop_progress = (
+                    "### ⏹️ Workflow Stopped\n\n"
+                    "Stopped after Initial Research. Partial outputs are preserved."
+                )
+                yield (
+                    pipeline.results[0],
+                    pipeline.results[1],
+                    pipeline.results[2],
+                    pipeline.results[3],
+                    stop_progress,
+                    pipeline.results[-1],
+                    "### 📊 Status\n\n🛑 Workflow stopped by user.",
+                    gr.Button(interactive=True),
+                    gr.Button(interactive=False),
+                )
+                return
             progress = get_workflow_progress(1)
-            yield status[:4] + (progress,) + (status[-1],)
+            yield status[:4] + (
+                progress,
+                status[-1],
+                "### 📊 Status\n\n⏳ Running Initial Research...",
+                gr.Button(interactive=False),
+                gr.Button(interactive=True),
+            )
 
         # 2. Editor Agent
         async for status in pipeline.run_editor_agent():
+            if is_stop_requested(run_id):
+                pipeline.results[-1] += (
+                    timestamp() + " - 🛑 Workflow stop requested by user.\n"
+                )
+                stop_progress = (
+                    "### ⏹️ Workflow Stopped\n\n"
+                    "Stopped after Adapt Notes. Partial outputs are preserved."
+                )
+                yield (
+                    pipeline.results[0],
+                    pipeline.results[1],
+                    pipeline.results[2],
+                    pipeline.results[3],
+                    stop_progress,
+                    pipeline.results[-1],
+                    "### 📊 Status\n\n🛑 Workflow stopped by user.",
+                    gr.Button(interactive=True),
+                    gr.Button(interactive=False),
+                )
+                return
             progress = get_workflow_progress(2)
-            yield status[:4] + (progress,) + (status[-1],)
+            yield status[:4] + (
+                progress,
+                status[-1],
+                "### 📊 Status\n\n⏳ Running Adapt Notes...",
+                gr.Button(interactive=False),
+                gr.Button(interactive=True),
+            )
 
         # 3. Planner Agent
         async for status in pipeline.run_planner_agent():
+            if is_stop_requested(run_id):
+                pipeline.results[-1] += (
+                    timestamp() + " - 🛑 Workflow stop requested by user.\n"
+                )
+                stop_progress = (
+                    "### ⏹️ Workflow Stopped\n\n"
+                    "Stopped after Lesson Plan generation. Partial outputs are preserved."
+                )
+                yield (
+                    pipeline.results[0],
+                    pipeline.results[1],
+                    pipeline.results[2],
+                    pipeline.results[3],
+                    stop_progress,
+                    pipeline.results[-1],
+                    "### 📊 Status\n\n🛑 Workflow stopped by user.",
+                    gr.Button(interactive=True),
+                    gr.Button(interactive=False),
+                )
+                return
             progress = get_workflow_progress(3)
-            yield status[:4] + (progress,) + (status[-1],)
+            yield status[:4] + (
+                progress,
+                status[-1],
+                "### 📊 Status\n\n⏳ Running Lesson Plan generation...",
+                gr.Button(interactive=False),
+                gr.Button(interactive=True),
+            )
 
         # 4. Summarizer Agent
         async for status in pipeline.run_summarizer_agent():
+            if is_stop_requested(run_id):
+                pipeline.results[-1] += (
+                    timestamp() + " - 🛑 Workflow stop requested by user.\n"
+                )
+                stop_progress = (
+                    "### ⏹️ Workflow Stopped\n\n"
+                    "Stopped during Summary generation. Partial outputs are preserved."
+                )
+                yield (
+                    pipeline.results[0],
+                    pipeline.results[1],
+                    pipeline.results[2],
+                    pipeline.results[3],
+                    stop_progress,
+                    pipeline.results[-1],
+                    "### 📊 Status\n\n🛑 Workflow stopped by user.",
+                    gr.Button(interactive=True),
+                    gr.Button(interactive=False),
+                )
+                return
             progress = get_workflow_progress(4)
-            yield status[:4] + (progress,) + (status[-1],)
+            yield status[:4] + (
+                progress,
+                status[-1],
+                "### 📊 Status\n\n⏳ Running Summary generation...",
+                gr.Button(interactive=False),
+                gr.Button(interactive=True),
+            )
 
         # Completion
         final_progress = "### ✅ Workflow Complete!\n\nAll steps have been completed successfully. You can now:\n- Review the outputs in the tabs below\n- Evaluate lesson plans\n- Create discussion points"
         pipeline.results[-1] += timestamp() + " - 🎉 Completed workflow"
-        yield tuple(pipeline.results) + (final_progress, pipeline.results[-1])
+        yield (
+            pipeline.results[0],
+            pipeline.results[1],
+            pipeline.results[2],
+            pipeline.results[3],
+            final_progress,
+            pipeline.results[-1],
+            "### 📊 Status\n\n✅ **Workflow complete!**\n\nReview the output tabs on the right.",
+            gr.Button(interactive=True),
+            gr.Button(interactive=False),
+        )
 
     except Exception as e:
         error_msg = f"❌ Workflow failed: {str(e)}"
         logger.error(f"Workflow error: {e}", exc_info=True)
-        yield ("", "", "", "", error_msg, "")
+        yield (
+            pipeline.results[0] if pipeline else "",
+            pipeline.results[1] if pipeline else "",
+            pipeline.results[2] if pipeline else "",
+            pipeline.results[3] if pipeline else "",
+            "### ❌ Workflow Failed",
+            (pipeline.results[-1] + timestamp() + f" - {error_msg}\n")
+            if pipeline
+            else error_msg,
+            f"### 📊 Status\n\n{error_msg}",
+            gr.Button(interactive=True),
+            gr.Button(interactive=False),
+        )
+    finally:
+        if run_id:
+            _workflow_stop_flags.pop(run_id, None)
 
 
 # ============================================================================
@@ -165,6 +376,7 @@ async def run_workflow(
 
 def main():
     with gr.Blocks(title="📖 Bible Lesson Assistant", theme=gr.themes.Soft()) as ui:
+        workflow_run_id = gr.State("")
 
         # =====================================================================
         # HEADER
@@ -201,11 +413,21 @@ def main():
                         ],
                         value="middle school boys",
                     )
+                    focus_text = gr.Textbox(
+                        label="🎯 Lesson Focus (optional)",
+                        lines=2,
+                        placeholder="e.g., grace, discipleship, repentance, prayer",
+                        info="Optional emphasis to keep explicit throughout the lesson plan.",
+                    )
+                    gr.Markdown(
+                        "💡 *Hint:* Try a specific focus like **forgiveness in conflict**, "
+                        "**identity in Christ**, or **faith during suffering**."
+                    )
                     model = gr.Dropdown(
                         label="🤖 AI Model",
-                        choices=["anthropic", "gemini", "openai"],
-                        value="anthropic",
-                        info="Anthropic's Claude is recommended",
+                        choices=MODEL_CHOICES,
+                        value=MODEL_CHOICES[0] if MODEL_CHOICES else "anthropic",
+                        info="Model selection is loaded from shared/model.properties.",
                     )
                     use_cache_check = gr.Checkbox(
                         label="📌 Resume from Previous",
@@ -219,6 +441,12 @@ def main():
                         interactive=False,
                         scale=2,
                         variant="primary",
+                    )
+                    stop_btn = gr.Button(
+                        "⏹️ Stop Workflow",
+                        interactive=False,
+                        scale=1,
+                        variant="stop",
                     )
                     reset_btn = gr.Button("🔄 Clear", scale=1, variant="secondary")
 
@@ -285,12 +513,12 @@ def main():
         # EVENT HANDLERS: WORKFLOW
         # =====================================================================
         submit_btn.click(
-            lambda: gr.Markdown("### 📊 Status\n\n⏳ Initializing workflow..."),
-            outputs=[status_display],
+            start_workflow_session,
+            outputs=[status_display, workflow_run_id, submit_btn, stop_btn],
             queue=False,
         ).then(
             run_workflow,
-            inputs=[model, passage, audience, use_cache_check],
+            inputs=[model, passage, audience, focus_text, use_cache_check, workflow_run_id],
             outputs=[
                 research_notes,
                 adapted_notes,
@@ -298,13 +526,16 @@ def main():
                 summary_notes,
                 progress_display,
                 logs_output,
+                status_display,
+                submit_btn,
+                stop_btn,
             ],
-        ).then(
-            lambda: gr.Markdown(
-                "### 📊 Status\n\n✅ **Workflow complete!**\n\n"
-                "Review the output tabs on the right."
-            ),
-            outputs=[status_display],
+        )
+
+        stop_btn.click(
+            stop_workflow_session,
+            inputs=[workflow_run_id],
+            outputs=[status_display, stop_btn],
             queue=False,
         )
 
@@ -314,7 +545,10 @@ def main():
         reset_btn.click(
             lambda: (
                 "",  # passage
+                "",  # focus_text
+                "",  # workflow_run_id
                 gr.Button(interactive=False),  # submit_btn
+                gr.Button(interactive=False),  # stop_btn
                 gr.Markdown(""),  # research_notes
                 gr.Markdown(""),  # adapted_notes
                 gr.Markdown(""),  # lesson_plan
@@ -333,7 +567,10 @@ def main():
             ),
             outputs=[
                 passage,
+                focus_text,
+                workflow_run_id,
                 submit_btn,
+                stop_btn,
                 research_notes,
                 adapted_notes,
                 lesson_plan,

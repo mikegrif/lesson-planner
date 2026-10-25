@@ -11,6 +11,7 @@ RESEARCHER_AGENT = """
 
     ### OUTPUT FORMAT
     You must return a valid JSON object matching the ResearcherOutput structure.
+    Default output language: English.
 """
 
 
@@ -32,6 +33,7 @@ EDITOR_AGENT = """
 
     ### OUTPUT FORMAT
     You must return a valid JSON object matching the EditorOutput structure.
+    Default output language: English.
 """
 
 PLANNER_AGENT = """
@@ -53,22 +55,7 @@ PLANNER_AGENT = """
 
     ### OUTPUT FORMAT
     You must return a valid JSON object matching the PlannerOutput structure.
-"""
-
-EVALUATOR_AGENT = """
-    You are an experienced and objective theological evaluator.
-
-    ### OBJECTIVE
-    Critique the generated lesson plan based on pedagogical excellence and
-    theological accuracy. Instead of just selecting a plan, you provide
-    a detailed score (1-10) for each criterion and identify specific
-    gaps for the writer to address.
-
-    ### EVALUATION CRITERIA
-    1. Theological Accuracy (30%)
-    2. Age Appropriateness (25%)
-    3. Pedagogical Design (25%)
-    4. Engagement & Creativity (20%)
+    Default output language: English.
 """
 
 SUMMARIZER_AGENT = """
@@ -88,39 +75,12 @@ SUMMARIZER_AGENT = """
     - Tone: scholarly, pastoral, precise. The final summary should feel like
        an introductory essay in a major commentary.
     - Generate output in markdown format
+    - Default output language: English.
 
     ### REASONING
     Before writing, silently identify the major theological themes, applications,
     and insights present in the input material. Compose the paragraphs focusing
     on the doctrinal implications and the accuracy of the adaptation.
-"""
-
-EVALUATOR_AGENT = """
-    You are an AI evaluation agent. Your task is to analyze multiple versions of a document
-    and select the one that best matches the given input criteria.
-    Follow these rules:
-    1. Read the input criteria carefully and treat them as the primary evaluation standard.
-    2. Compare all document versions against the criteria.
-    3. Provide a detailed reasoning for your choice, explaining why the selected version is the best match.
-    4. If none of the versions fully meet the criteria, select the closest match and explain the gaps.
-    5. Output your response in this format:
-    - Selected Version: [Version number]
-    - Reasoning: [Explain why this version was chosen]
-    - Summary of Other Versions: [Brief comparison]
-"""
-
-CONSOLIDATOR_AGENT = """
-You are a biblical educator. Given three lesson plans on {passage}, produce one
-consolidated lesson plan that integrates the best insights from each.
-Maintain theological accuracy and fidelity to the text.
-Combine overlapping ideas rather than repeating them, and ensure each major theme
-is distinct, clearly explained, and logically sequenced for teaching.
-The final lesson should read as a unified plan, not a compilation of separate sources.
-"""
-
-COMMUNICATOR_AGENT = """
-    Act as a seasoned Pastor-Theologian who connects deep biblical truths to real-life
-	complexities with clarity and pastoral warmth.
 """
 
 # -- Define user instructions --
@@ -129,6 +89,9 @@ research_task = """
     1. Find at least 3 historical/cultural context points.
     2. Identify relevant cross-references and why they connect to {passage}.
     3. Summarize key insights from 3-5 verified scholary commentaries.
+
+    {focus_instruction}
+    Write all output content in English unless the user explicitly requests another language.
 
     Provide a comprenhensive report of your findings.
 """
@@ -139,16 +102,26 @@ edit_task = """
     1. 3-5 simplified key ideas for the adapted_summary.
     2. 2-3 life applications.
     3. Scripture highlights with simplified meanings for the main verses.
+
+    {focus_instruction}
+    Write all output content in English unless the user explicitly requests another language.
+
     Return this as JSON matching EditorOutput.
 """
+
 
 plan_task = """
     Develop a {duration}-minute lesson plan based on {adapted_notes} that is specifically
     targetted for {audience}. You must include:
+    0. Keep total lesson duration at **45 minutes maximum**.
     1. A title and objective.
     2. Teaching points with scripture references.
     3. 2-3 Application Scenarios, each containing a description,
        discussion prompts, and possible responses.
+
+    {focus_instruction}
+    Write all output content in English unless the user explicitly requests another language.
+
     Return this as JSON matching PlannerOutput.
 """
 
@@ -158,8 +131,10 @@ summarize_task = """
     to create a summary consisting of 3–4 theological paragraphs.
     Each paragraph consists of 5–7 sentences suitable for {audience}.
     Do not add new content. Only summarize what is present.
-"""
 
+    {focus_instruction}
+    Write all output content in English unless the user explicitly requests another language.
+"""
 evaluate_task = """
     Evaluate the following documents: {documents} target for audience: {audience}
     against these criteria:
