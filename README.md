@@ -18,10 +18,10 @@ An AI-powered lesson planning tool for biblical passages. Given a scripture refe
 
 | # | Agent | Output | Saved to |
 |---|-------|--------|----------|
-| 1 | **Researcher** | Historical context, cross-references, commentary insights | `output/<model>/research_notes.md` |
-| 2 | **Editor** | Audience-adapted summary, practical applications, scripture highlights | `output/<model>/adapted_notes.md` |
-| 3 | **Planner** | Timed lesson plan with teaching points, discussion Qs, application scenarios | `knowledge/plan/lesson_plan-<model>.md` |
-| 4 | **Summarizer** | Student-facing theological summary paragraphs | `knowledge/summary/summary_notes-<model>.md` |
+| 1 | **Researcher** | Historical context, cross-references, commentary insights | `output/<model>/<passage-prefix>-research_notes.md` |
+| 2 | **Editor** | Audience-adapted summary, practical applications, scripture highlights | `output/<model>/<passage-prefix>-adapted_notes.md` |
+| 3 | **Planner** | Timed lesson plan with teaching points, discussion Qs, application scenarios | `output/<model>/knowledge/<passage-prefix>-lesson_plan.md` |
+| 4 | **Summarizer** | Student-facing theological summary paragraphs | `output/<model>/summary/<passage-prefix>-summary_notes.md` |
 
 ---
 

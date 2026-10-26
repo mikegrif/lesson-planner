@@ -16,7 +16,12 @@ import asyncio
 import logging
 import os
 import config.data_model as dm
-from shared.util import load_files_to_attrs, timestamp
+from shared.util import (
+    load_files_to_attrs,
+    timestamp,
+    passage_to_slug,
+    migrate_legacy_file,
+)
 from shared.pipeline_base import BasePipeline
 from shared.runnables import AgentChainBuilder
 
@@ -42,8 +47,8 @@ class LessonPipeline(BasePipeline):
     3. **Planner** – structures adapted content into a timed lesson plan.
     4. **Summarizer** – distils the plan into a student-facing summary.
 
-    Each agent's output is extracted, formatted as markdown, and persisted to
-    ``output/<model>/`` or ``knowledge/``.  When ``use_cache=True`` the
+    Each agent's output is extracted, formatted as markdown, and persisted under
+    ``output/<model>/``.  When ``use_cache=True`` the
     pipeline loads previously saved files on construction and skips any agent
     whose attribute is already populated.
     """
@@ -70,6 +75,7 @@ class LessonPipeline(BasePipeline):
         super().__init__(use_cache=use_cache, results_count=5)
         self.llm = llm
         self.passage = passage
+        self.passage_prefix = passage_to_slug(passage)
         self.focus = (focus or "").strip()
         self.focus_instruction = (
             f"Focus emphasis: {self.focus}. Keep this emphasis explicit in the lesson plan, discussion prompts, and practical applications while staying grounded in the provided passage and notes."
@@ -96,13 +102,15 @@ class LessonPipeline(BasePipeline):
         self.planner_agent = af.create_planner_agent(self.llm)
         self.summarizer_agent = af.create_summarizer_agent(self.llm)
 
-        # set directories
-        self.plan_dir = "knowledge/plan"
-        self.summary_dir = "knowledge/summary"
-
         # resolve model label and output directory using base-class helper
         self.model = self.resolve_model_name(llm)
         self.output_dir = f"output/{self.model}"
+        self.knowledge_dir = f"{self.output_dir}/knowledge"
+        self.summary_dir = f"{self.output_dir}/summary"
+
+        os.makedirs(self.output_dir, exist_ok=True)
+        os.makedirs(self.knowledge_dir, exist_ok=True)
+        os.makedirs(self.summary_dir, exist_ok=True)
 
         # Build LCEL chains (prompt | agent | extract | save | update-state)
         self.researcher_chain = AgentChainBuilder.build_agent_chain(
@@ -110,7 +118,7 @@ class LessonPipeline(BasePipeline):
             prompt=self.research_prompt,
             agent=self.researcher_agent,
             output_key="research_notes",
-            file_pattern="output/{model}/research_notes.md",
+            file_pattern=f"output/{{model}}/{self.passage_prefix}-research_notes.md",
             default_model=self.model,
             converter=dm.research_notes_2_markdown,
         )
@@ -119,7 +127,7 @@ class LessonPipeline(BasePipeline):
             prompt=self.edit_prompt,
             agent=self.editor_agent,
             output_key="adapted_notes",
-            file_pattern="output/{model}/adapted_notes.md",
+            file_pattern=f"output/{{model}}/{self.passage_prefix}-adapted_notes.md",
             default_model=self.model,
             converter=dm.adapted_notes_2_markdown,
         )
@@ -128,7 +136,7 @@ class LessonPipeline(BasePipeline):
             prompt=self.plan_prompt,
             agent=self.planner_agent,
             output_key="lesson_plan",
-            file_pattern="knowledge/plan/lesson_plan-{model}.md",
+            file_pattern=f"output/{{model}}/knowledge/{self.passage_prefix}-lesson_plan.md",
             default_model=self.model,
             converter=dm.lesson_plan_2_markdown,
         )
@@ -137,7 +145,7 @@ class LessonPipeline(BasePipeline):
             prompt=self.summarize_prompt,
             agent=self.summarizer_agent,
             output_key="summary_notes",
-            file_pattern="knowledge/summary/summary_notes-{model}.md",
+            file_pattern=f"output/{{model}}/summary/{self.passage_prefix}-summary_notes.md",
             default_model=self.model,
             converter=dm.summary_2_markdown,
         )
@@ -156,22 +164,63 @@ class LessonPipeline(BasePipeline):
         """
         logger.info(f"Loading existing data ({self.model})...")
 
+        self._migrate_legacy_outputs()
+
         directories = {
             "research": self.output_dir,
             "adapted": self.output_dir,
-            "lesson": self.plan_dir,
+            "lesson": self.knowledge_dir,
             "summary": self.summary_dir,
         }
 
         # Define the keyword -> attribute mapping
         mappings = {
-            "research": ("research_notes.md", "research_notes"),
-            "adapted": ("adapted_notes.md", "adapted_notes"),
-            "lesson": ("lesson_plan-{model}.md", "lesson_plan"),
-            "summary": ("summary_notes-{model}.md", "summary_notes"),
+            "research": (f"{self.passage_prefix}-research_notes.md", "research_notes"),
+            "adapted": (f"{self.passage_prefix}-adapted_notes.md", "adapted_notes"),
+            "lesson": (f"{self.passage_prefix}-lesson_plan.md", "lesson_plan"),
+            "summary": (f"{self.passage_prefix}-summary_notes.md", "summary_notes"),
         }
 
         load_files_to_attrs(self, directories, mappings, self.model)
+
+    def _migrate_legacy_outputs(self):
+        """Migrate old output paths/names to passage-prefixed output structure."""
+        targets = {
+            "research": os.path.join(
+                self.output_dir, f"{self.passage_prefix}-research_notes.md"
+            ),
+            "adapted": os.path.join(
+                self.output_dir, f"{self.passage_prefix}-adapted_notes.md"
+            ),
+            "lesson": os.path.join(
+                self.knowledge_dir, f"{self.passage_prefix}-lesson_plan.md"
+            ),
+            "summary": os.path.join(
+                self.summary_dir, f"{self.passage_prefix}-summary_notes.md"
+            ),
+        }
+
+        legacy_candidates = {
+            "research": [
+                os.path.join(self.output_dir, "research_notes.md"),
+            ],
+            "adapted": [
+                os.path.join(self.output_dir, "adapted_notes.md"),
+            ],
+            "lesson": [
+                os.path.join("knowledge", "plan", f"lesson_plan-{self.model}.md"),
+                os.path.join(self.output_dir, f"lesson_plan-{self.model}.md"),
+            ],
+            "summary": [
+                os.path.join(
+                    "knowledge", "summary", f"summary_notes-{self.model}.md"
+                ),
+                os.path.join(self.output_dir, f"summary_notes-{self.model}.md"),
+            ],
+        }
+
+        for key, target_path in targets.items():
+            migrate_legacy_file(target_path, legacy_candidates[key])
 
     async def run_researcher_agent(self):
         """Run the researcher agent and yield streamed result tuples.

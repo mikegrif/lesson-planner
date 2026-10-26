@@ -13,9 +13,9 @@ from langchain_community.agent_toolkits.load_tools import load_tools
 from langchain_anthropic import ChatAnthropic
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
+from langchain_openrouter import ChatOpenRouter
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
-
 
 # Load API keys from environment variables
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -30,7 +30,6 @@ def _load_model_names() -> dict[str, str]:
     """Load provider/model mappings from the project property files."""
     models: dict[str, str] = {}
     property_paths = [
-        os.path.join(os.path.dirname(__file__), "model.properties"),
         os.path.join(os.path.dirname(__file__), "models.properties"),
     ]
 
@@ -50,9 +49,14 @@ def _load_model_names() -> dict[str, str]:
             logger.info("Loaded %s model entries from %s", len(models), properties_file)
             return models
         except Exception as exc:  # pragma: no cover - defensive fallback
-            logger.error("Error loading model properties from %s: %s", properties_file, exc)
+            logger.error(
+                "Error loading model properties from %s: %s", properties_file, exc
+            )
 
-    logger.warning("No model.properties file found in %s; using built-in defaults.", os.path.dirname(__file__))
+    logger.warning(
+        "No model.properties file found in %s; using built-in defaults.",
+        os.path.dirname(__file__),
+    )
     return {}
 
 
@@ -60,6 +64,7 @@ MODEL_NAMES: dict[str, str] = _load_model_names()
 
 
 # Configuration constants for LLM initialization
+MAX_TOKENS = 20480
 MAX_RESULTS = 10
 MAX_RETRIES = 3
 TIMEOUT = 180
@@ -179,10 +184,10 @@ def init_model(provider_name: str, tool_list: Optional[List[BaseTool]] = None):
     elif model_type == MODEL.ANTHROPIC:
         llm = ChatAnthropic(
             model=provider_name,
-            thinking={"type": "disabled"},
+            # thinking={"type": "between_tools"},
             timeout=TIMEOUT,
+            max_tokens=MAX_TOKENS,
             max_retries=MAX_RETRIES,
-            temperature=0.1,
             betas=["structured-outputs-2025-11-13", "web-search-2025-03-05"],
         )
         tools = [{"type": "web_search_20250305", "name": "web_search"}]
@@ -190,10 +195,15 @@ def init_model(provider_name: str, tool_list: Optional[List[BaseTool]] = None):
     elif model_type == MODEL.OPENAI:
         llm = ChatOpenAI(
             model=provider_name,
+            use_responses_api=True,
+            reasoning_effort="medium",
+            tools={"type": "web_search"},
             timeout=TIMEOUT,
             max_retries=MAX_RETRIES,
             temperature=0.1,
         )
+        # reset external tools for OpenAI model
+        tools = None
     elif model_type in (
         MODEL.GEMMA,
         MODEL.QWEN,
@@ -216,10 +226,8 @@ def init_model(provider_name: str, tool_list: Optional[List[BaseTool]] = None):
             MODEL.MISTRAL: "mistralai",
         }
         provider_prefix = openrouter_prefix_map[model_type]
-        llm = ChatOpenAI(
+        llm = ChatOpenRouter(
             model=f"{provider_prefix}/{provider_name}",
-            api_key=OPENROUTER_API_KEY,
-            base_url="https://openrouter.ai/api/v1",
             timeout=OPENROUTER_TIMEOUT,
             max_retries=MAX_RETRIES,
             temperature=0.1,

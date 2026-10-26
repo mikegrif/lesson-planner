@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import datetime
 import logging
 from zoneinfo import ZoneInfo
@@ -11,6 +12,24 @@ logger = logging.getLogger(__name__)
 timestamp = lambda: datetime.datetime.now(ZoneInfo("America/New_York")).isoformat(
     timespec="milliseconds"
 )
+
+
+def passage_to_slug(passage: str) -> str:
+    """Convert a Bible passage reference into a filename-safe slug.
+
+    Examples:
+        "1 Corinthians 9:24-27" -> "1cori9_24_27"
+        "Ruth 3" -> "ruth3"
+    """
+    text = (passage or "").strip().lower()
+    if not text:
+        return "passage"
+
+    text = text.replace(":", "_").replace("-", "_")
+    text = re.sub(r"[^\w\s_]", "", text)
+    text = re.sub(r"\s+", "", text)
+    text = re.sub(r"_+", "_", text).strip("_")
+    return text or "passage"
 
 
 class FileManager:
@@ -240,3 +259,29 @@ def load_files_to_attrs(obj, dir_map, mappings, model):
             logger.warning(
                 f"{timestamp()} - File not found: {filepath} (Model: {model})"
             )
+
+
+def migrate_legacy_file(new_path: str, legacy_paths: List[str]) -> bool:
+    """Copy first existing legacy file to ``new_path`` when new file is missing.
+
+    Returns True when migration occurred, False otherwise.
+    """
+    if os.path.exists(new_path):
+        return False
+
+    source_path = next((path for path in legacy_paths if os.path.exists(path)), None)
+    if not source_path:
+        return False
+
+    try:
+        os.makedirs(os.path.dirname(new_path), exist_ok=True)
+        shutil.copy2(source_path, new_path)
+        logger.info(
+            f"{timestamp()} - Migrated legacy output: {source_path} -> {new_path}"
+        )
+        return True
+    except Exception as e:
+        logger.error(
+            f"{timestamp()} - Failed to migrate legacy output from {source_path} to {new_path}: {e}"
+        )
+        raise
